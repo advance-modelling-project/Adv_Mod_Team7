@@ -30,7 +30,7 @@ jobs:
       - name: Dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt mistune bleach
+          python -m pip install -r requirements.txt
       - name: Simulation unit tests
         run: python -m unittest discover -s tests -v
       - name: Dashboard build tests
@@ -63,19 +63,9 @@ jobs:
       - name: Dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt mistune bleach
-      - name: Run every scenario supported by the merged code
-        shell: bash
-        run: |
-          set -euo pipefail
-          if grep -q -- '--scenario' main.py; then
-            # Extend this list when additional supported scenarios are introduced.
-            python main.py --scenario baseline --seed 42
-            python main.py --scenario traceability --seed 42
-          else
-            # Backward compatible with the current main branch, prior to Task 1 merge.
-            python main.py
-          fi
+          python -m pip install -r requirements.txt
+      - name: Run the modular baseline
+        run: python -m Modularized_Code.main
       - name: Compile dashboard datasets and repository Markdown reports
         run: |
           python dashboard/build_data.py \
@@ -84,7 +74,7 @@ jobs:
             --site dashboard/site \
             --output dashboard/dist \
             --sha "$GITHUB_SHA" \
-            --seed 42
+            --require-runs
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload published site

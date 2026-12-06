@@ -47,10 +47,10 @@ def daily_group(df: pd.DataFrame, days: list[int], column: str, select=None) -> 
 
 
 def single_col(df: pd.DataFrame, days: list[int], key: str):
-    if df.empty or key not in df:
-        return [0 for _ in days]
-    s = df.drop_duplicates('Step', keep='last').set_index('Step')[key]
-    return [to_number(s.get(day, 0)) for day in days]
+    if df.empty or key not in df or 'Step' not in df:
+        return [None for _ in days]
+    values = df.drop_duplicates('Step', keep='last').set_index('Step')[key].reindex(days)
+    return [None if pd.isna(value) else to_number(value) for value in values]
 
 
 def find_run_files(root: Path):
@@ -99,26 +99,36 @@ def build_run(key: str, path: Path):
         'rpos_rdc': flow(lambda s:s.eq('RPOS'),lambda s:s.eq('RDC')),
         'rdc_pool': flow(lambda s:s.eq('RDC'),lambda s:s.eq('POOL')),
     }
-    backorders = daily_group(bo, days, 'Quantity') if not bo.empty else [0]*len(days)
-    screening = {name:single_col(sc,days,name) for name in ['arrived_uls','screened_uls','screened_backlog_uls','bypassed_uls','processed_uls','capacity_uls','utilization_pct']}
+    backorders = daily_group(bo, days, 'Quantity') if not bo.empty else [None]*len(days)
+    screening = {name:single_col(sc,days,name) for name in ['arrived_uls','screened_uls','screened_backlog_uls','bypassed_uls','processed_uls','capacity_uls','utilization_pct','bypass_rate_pct']}
     # Current pool screening admission means new arrivals; historical workbook may lack backlog field.
     fulfillment = {name:single_col(fu,days,name) for name in ['producer_on_time_fill_rate_pct','pooler_on_time_fill_rate_pct','producer_outstanding_due_rtis','pooler_outstanding_due_rtis','producer_late_rtis','pooler_late_rtis']}
     detentions = {}
     if not det.empty and {'Node','Average Days','Step'}.issubset(det.columns):
         for node in ['pool','pro','r_dc','r_pos']:
-            detentions[node]=daily_group(det,days,'Average Days',lambda d:d['Node'].astype(str).eq(node))
+            node_rows = det.loc[det['Node'].eq(node)]
+            node_daily = node_rows.groupby('Step', as_index=False)['Average Days'].sum(min_count=1)
+            detentions[node] = single_col(node_daily, days, 'Average Days')
     elif not det.empty:
         for node in ['pool','pro','r_dc','r_pos']:
             col = next((c for c in det.columns if c == f'{node}_average_days' or c == f'{node}|average_days'),None)
-            detentions[node]=single_col(det,days,col) if col else [0]*len(days)
+            detentions[node]=single_col(det,days,col) if col else [None]*len(days)
     else:
-        detentions={x:[0]*len(days) for x in ['pool','pro','r_dc','r_pos']}
+        detentions={x:[None]*len(days) for x in ['pool','pro','r_dc','r_pos']}
     def safe_pct(num,den):
-        return round(100*num/den,2) if den else None
-    screened = sum(screening['screened_uls'][1:])+sum(screening['screened_backlog_uls'][1:])
-    capacity = sum(screening['capacity_uls'][1:])
-    arrivals = sum(screening['arrived_uls'][1:])
-    bypasses = sum(screening['bypassed_uls'][1:])
+        return round(100*num/den,2) if num is not None and den else None
+
+    def screening_total(*names):
+        values = [value for name in names for value in screening[name][1:]]
+        return None if None in values else sum(values)
+
+    admission_columns = ['screened_uls']
+    if 'screened_backlog_uls' in sc:
+        admission_columns.append('screened_backlog_uls')
+    screened = screening_total(*admission_columns)
+    capacity = screening_total('capacity_uls')
+    arrivals = screening_total('arrived_uls')
+    bypasses = screening_total('bypassed_uls')
     has_sc = not sc.empty
     has_fu = not fu.empty
     detention_means = {}
@@ -132,6 +142,8 @@ def build_run(key: str, path: Path):
             detention_means[node]=round(total_days/departures,2) if departures else None
         else:
             detention_means[node]=None
+    producer_fill = fulfillment['producer_on_time_fill_rate_pct'][-1]
+    pooler_fill = fulfillment['pooler_on_time_fill_rate_pct'][-1]
     metrics = {
         'detention_pool':detention_means['pool'],
         'detention_pro':detention_means['pro'],
@@ -140,10 +152,10 @@ def build_run(key: str, path: Path):
         'return_dispatch_ratio':round(100*sum(flows['rdc_pool'][1:])/sum(flows['pool_pro'][1:]),2) if sum(flows['pool_pro'][1:]) else None,
         'screen_utilization':safe_pct(screened,capacity) if has_sc else None,
         'bypass_rate':safe_pct(bypasses,arrivals) if has_sc else None,
-        'producer_fill':round(fulfillment['producer_on_time_fill_rate_pct'][-1],2) if has_fu else None,
-        'pooler_fill':round(fulfillment['pooler_on_time_fill_rate_pct'][-1],2) if has_fu else None,
-        'producer_overdue':int(fulfillment['producer_outstanding_due_rtis'][-1]) if has_fu else None,
-        'pooler_overdue':int(fulfillment['pooler_outstanding_due_rtis'][-1]) if has_fu else None,
+        'producer_fill':round(producer_fill, 2) if producer_fill is not None else None,
+        'pooler_fill':round(pooler_fill, 2) if pooler_fill is not None else None,
+        'producer_overdue':fulfillment['producer_outstanding_due_rtis'][-1],
+        'pooler_overdue':fulfillment['pooler_outstanding_due_rtis'][-1],
         'pool_washed_mean':round(sum(pool_washed[1:])/max_day),
         'pool_unwashed_mean':round(sum(pool_unwashed[1:])/max_day),
         'total_returned':int(sum(flows['rdc_pool'][1:])),
@@ -190,13 +202,17 @@ def main():
     p.add_argument('--site',type=Path,default=Path('dashboard/site'))
     p.add_argument('--output',type=Path,default=Path('dashboard/dist'))
     p.add_argument('--sha',default='local')
-    p.add_argument('--seed',type=int,default=42)
+    p.add_argument('--seed', type=int, help='Known seed used to generate the input runs')
+    p.add_argument('--require-runs', action='store_true', help='Fail if no run workbook is found')
     args=p.parse_args()
+    run_files = find_run_files(args.runs_root)
+    if args.require_runs and not run_files:
+        p.error(f'No run_*/sim_log_*.xlsx workbooks found under {args.runs_root}')
     if args.output.exists():shutil.rmtree(args.output)
     shutil.copytree(args.site,args.output)
     (args.output/'data').mkdir(exist_ok=True)
     runs=[]
-    for key,path in find_run_files(args.runs_root).items():
+    for key,path in run_files.items():
         print(f'Building scenario {key} from {path}')
         runs.append(build_run(key,path))
     if not runs:
