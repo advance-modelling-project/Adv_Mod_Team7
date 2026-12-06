@@ -5,6 +5,7 @@ import mesa
 from typing import List, Dict, Optional
 
 # Import everything from the merged config
+from Modularized_Code import config
 from Modularized_Code.config import *
 
 
@@ -140,7 +141,7 @@ class Pooler_Agent(mesa.Agent):
         self.screen_uls(uls, current_step)
 
     def screen_uls(self, uls: List[UnitLoad], current_step: int):
-        num_uls_to_screen = min(len(uls), POOL_SCREENING_CAPACITY)
+        num_uls_to_screen = min(len(uls), config.POOL_SCREENING_CAPACITY)
         uls_to_screen = random.sample(uls, num_uls_to_screen) if num_uls_to_screen > 0 else []
         uls_to_bypass = [ul for ul in uls if ul not in uls_to_screen]
 
@@ -152,6 +153,11 @@ class Pooler_Agent(mesa.Agent):
 
         for ul in uls_to_bypass:
             self.unwashed_stock_pool[ul.crate_type].append(ul)
+
+        screening = self.model.daily_log['screening']
+        screening['arrived_uls'] += len(uls)
+        screening['screened_uls'] += len(uls_to_screen)
+        screening['bypassed_uls'] += len(uls_to_bypass)
 
     def process_uls(self):
         current_time = self.model.steps
@@ -168,6 +174,7 @@ class Pooler_Agent(mesa.Agent):
             self.washed_stock_pool[ul.crate_type].append(ul)
             self.processing_buffer.remove(ul)
             del self.processing_times[ul.id]
+            self.model.daily_log['screening']['processed_uls'] += 1
 
     def process_rti(self, rti: RTI_Agent) -> Optional[RTI_Agent]:
         if rti.broken:

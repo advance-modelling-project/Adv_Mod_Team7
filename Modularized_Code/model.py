@@ -4,6 +4,7 @@ import mesa
 from datetime import datetime
 
 # Import configurations and agents
+from Modularized_Code import config
 from Modularized_Code.config import *
 from Modularized_Code.agents import Pooler_Agent, Producer_Agent, RDC_Agent, RPOS_Agent, RTI_Agent
 
@@ -98,11 +99,29 @@ class CLSC_Model(mesa.Model):
                     o.quantity for o in m.producers_by_id[pid].order_book if
                     o.crate_type == c and m.steps >= (o.creation_step + o.lead_time))
 
+        for metric in self.daily_log['screening']:
+            reporters[f'Screening|{metric}'] = lambda m, key=metric: m.daily_log['screening'][key]
+        reporters['Screening|capacity_uls'] = lambda m: config.POOL_SCREENING_CAPACITY
+        reporters['Screening|utilization_pct'] = lambda m: (
+            100 * m.daily_log['screening']['screened_uls'] / config.POOL_SCREENING_CAPACITY
+            if config.POOL_SCREENING_CAPACITY else 0.0
+        )
+        reporters['Screening|bypass_rate_pct'] = lambda m: (
+            100 * m.daily_log['screening']['bypassed_uls'] / m.daily_log['screening']['arrived_uls']
+            if m.daily_log['screening']['arrived_uls'] else None
+        )
+
         self.datacollector = mesa.DataCollector(model_reporters=reporters)
         self.datacollector.collect(self)
 
     def reset_daily_log(self):
         self.daily_log = {
+            'screening': {
+                'arrived_uls': 0,
+                'screened_uls': 0,
+                'bypassed_uls': 0,
+                'processed_uls': 0,
+            },
             'movements': {
                 'pro_to_rdc': {p.producer_id: {ct: 0 for ct in CrateType} for p in self.producers},
                 'pool_to_pro': {p.producer_id: {ct: 0 for ct in CrateType} for p in self.producers},
@@ -162,6 +181,12 @@ class CLSC_Model(mesa.Model):
                 df_orders = pd.DataFrame(orders_data)
                 df_orders = df_orders.sort_values(by=['Step', 'Issuer'])
                 df_orders.to_excel(writer, sheet_name='Orders', index=False)
+
+            screening_cols = [c for c in df_wide.columns if c.startswith('Screening|')]
+            df_screening = df_wide[['Step', *screening_cols]].rename(
+                columns=lambda c: c.removeprefix('Screening|')
+            )
+            df_screening.to_excel(writer, sheet_name='Screening', index=False)
 
         print(f"\nSimulation log exported successfully: {filename}")
 

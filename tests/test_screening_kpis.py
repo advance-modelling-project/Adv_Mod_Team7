@@ -42,8 +42,11 @@ class ScreeningMetricsTests(unittest.TestCase):
         self.pool.process_rti = lambda rti: setattr(rti, 'washed', True)
 
     def loads(self, number):
-        return [UnitLoad(CrateType.TYPE_1, [SimpleNamespace(under_processing=False, washed=False)])
-                for _ in range(number)]
+        return [
+            UnitLoad(crate_type=CrateType.TYPE_1,
+                     rtis=[SimpleNamespace(under_processing=False, washed=False)])
+            for _ in range(number)
+        ]
 
     def test_admits_at_most_capacity_and_counts_bypass(self):
         Pooler_Agent.screen_uls(self.pool, self.loads(5), 10)
