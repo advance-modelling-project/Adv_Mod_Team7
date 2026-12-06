@@ -3,6 +3,8 @@ import pandas as pd
 import mesa
 from datetime import datetime
 
+from fulfillment_metrics import OrderTracker
+
 # Import configurations and agents
 from Modularized_Code import config
 from Modularized_Code.config import *
@@ -18,6 +20,7 @@ class CLSC_Model(mesa.Model):
         self.log_filename = os.path.join(self.results_dir, f"sim_log_{self.timestamp}.txt")
 
         self.all_orders = []
+        self.order_tracker = OrderTracker(UL_SIZE)
 
         # POOLER
         self.pools = [Pooler_Agent(self, POOLER)]
@@ -111,6 +114,7 @@ class CLSC_Model(mesa.Model):
             if m.daily_log['screening']['arrived_uls'] else None
         )
 
+        reporters['Fulfillment'] = lambda m: m.order_tracker.snapshot(m.steps)
         self.datacollector = mesa.DataCollector(model_reporters=reporters)
         self.datacollector.collect(self)
 
@@ -187,6 +191,15 @@ class CLSC_Model(mesa.Model):
                 columns=lambda c: c.removeprefix('Screening|')
             )
             df_screening.to_excel(writer, sheet_name='Screening', index=False)
+
+            if 'Fulfillment' in df_wide:
+                df_fulfillment = pd.DataFrame(df_wide['Fulfillment'].tolist())
+                df_fulfillment.insert(0, 'Step', df_wide['Step'])
+                df_fulfillment.to_excel(writer, sheet_name='Fulfillment', index=False)
+
+                audit_rows = self.order_tracker.audit_rows(self.steps)
+                if audit_rows:
+                    pd.DataFrame(audit_rows).to_excel(writer, sheet_name='OrderAudit', index=False)
 
         print(f"\nSimulation log exported successfully: {filename}")
 

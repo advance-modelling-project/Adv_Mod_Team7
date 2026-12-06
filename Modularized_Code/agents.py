@@ -66,6 +66,7 @@ class Pooler_Agent(mesa.Agent):
 
     def receive_orders(self, order: OrderLine):
         self.order_book.append(order)
+        self.model.order_tracker.register(order)
 
     def extract_uls(self, crate_type: CrateType, needs_washed: Optional[bool], quantity_uls: int) -> List[UnitLoad]:
         if needs_washed is True:
@@ -122,6 +123,7 @@ class Pooler_Agent(mesa.Agent):
 
                 target_pro = self.model.producers_by_id[order.issuer]
                 target_pro.receive_uls(extracted_uls)
+                self.model.order_tracker.deliver(order, extracted_qty_uls, self.model.steps)
 
                 self.model.daily_log['movements']['pool_to_pro'][order.issuer][
                     order.crate_type] += extracted_qty_uls * UL_SIZE
@@ -256,6 +258,7 @@ class Producer_Agent(mesa.Agent):
 
     def receive_orders(self, order: OrderLine):
         self.order_book.append(order)
+        self.model.order_tracker.register(order)
 
     def extract_rtis(self, quantity: int, crate_type: CrateType) -> List[RTI_Agent]:
         available = self.forward_stock_pro[crate_type]
@@ -288,6 +291,7 @@ class Producer_Agent(mesa.Agent):
                     rti.detention_time = 0
 
                 self.model.rdc_agent.receive_rtis(extracted_rtis)
+                self.model.order_tracker.deliver(order, extracted_qty, self.model.steps)
                 self.model.daily_log['movements']['pro_to_rdc'][self.producer_id][order.crate_type] += extracted_qty
 
             shortage = order.quantity - extracted_qty
