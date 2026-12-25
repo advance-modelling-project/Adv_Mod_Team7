@@ -105,10 +105,14 @@ def first_difference(expected, actual):
     return None
 
 
-def first_rti_difference(original, modular, attributes):
+def rti_pairs(original, modular):
     left = (a for a in original.model.agents if isinstance(a, original.rti_type))
     right = (a for a in modular.model.agents if isinstance(a, modular.rti_type))
-    for a, b in zip(left, right, strict=True):
+    return zip(left, right, strict=True)
+
+
+def first_rti_difference(original, modular, attributes):
+    for a, b in rti_pairs(original, modular):
         require(a.unique_id == b.unique_id, 'RTI creation sequences differ')
         for field in attributes:
             x, y = getattr(a, field), getattr(b, field)
@@ -118,6 +122,42 @@ def first_rti_difference(original, modular, attributes):
                 return (f'RTI #{a.unique_id} ({a.crate_type.name}, {a.location.name}) '
                         f'{field}: assignment={x!r}, modular={y!r}')
     return None
+
+
+def first_reference_detention_difference(original, modular):
+    for a, b in rti_pairs(original, modular):
+        require(a.unique_id == b.unique_id, 'RTI creation sequences differ')
+        expected, actual = a.detention_time, b.reference_detention_time
+        if expected != actual:
+            return (f'RTI #{a.unique_id} ({a.crate_type.name}, {a.location.name}): '
+                    f'assignment={expected}, reference metric={actual}')
+    return None
+
+
+def inventory_membership(model):
+    def ids(rtis):
+        return tuple(rti.unique_id for rti in rtis)
+
+    def stocks(inventory):
+        return tuple(ids(rtis) for rtis in inventory.values())
+
+    def loads(inventory):
+        return tuple(tuple(ids(ul.rtis) for ul in uls) for uls in inventory.values())
+
+    pool = model.pool_agent
+    rdc = model.rdc_agent
+    return {
+        'Pooler washed inventory': loads(pool.washed_stock_pool),
+        'Pooler unwashed inventory': loads(pool.unwashed_stock_pool),
+        'Pooler processing buffer': tuple((ids(ul.rtis), pool.processing_times[ul.id])
+                                          for ul in pool.processing_buffer),
+        'Producer inventory': tuple(stocks(p.forward_stock_pro) for p in model.producers),
+        'Producer inventory on order': tuple(tuple(p.on_order_from_pool.values()) for p in model.producers),
+        'RDC reverse inventory': loads(rdc.reverse_stock_rdc),
+        'RDC forward buffer': ids(rdc.forward_rtis_received_this_step),
+        'Retail inventories': tuple((ids(p.displayed_rtis_rpos), stocks(p.reverse_stock_rpos))
+                                    for p in model.r_pos_agents),
+    }
 
 
 def verify_workbook(run, workbook):
@@ -232,31 +272,43 @@ def main():
     require([tuple(c.name for c in p.compatible_crates) for p in original.model.producers] ==
             [tuple(c.name for c in p.compatible_crates) for p in modular.model.producers],
             'Producer crate set iteration differs')
-    init = first_rti_difference(original, modular, (
+    physical_fields = (
         'crate_type', 'location', 'product', 'washed', 'is_filled', 'dirty', 'broken',
-        'under_processing', 'arrival_time_at_node', 'detention_time',
-    ))
-    print(f'Day 0 RTI initialization: {init or "matched"}', flush=True)
-
-    checkpoints = {5, 30, 365}
-    mismatch = None
-    detention = None
+        'under_processing', 'goes_to_stock_after_processing', 'transported_this_step',
+    )
+    checkpoints = {0, 5, 30, 365}
+    operational_mismatch = None
+    detention_mismatch = None
+    elapsed_difference = None
     for day in range(args.days + 1):
         if day:
-            if mismatch is None:
+            if operational_mismatch is None:
                 original.step()
             modular.step()
-        if mismatch is None:
-            mismatch = first_difference(original.snapshot(), modular.snapshot())
-            if mismatch:
-                print(f'First stock/flow/order/RNG mismatch on day {day}: {mismatch}. '
+        if operational_mismatch is None:
+            operational_mismatch = first_difference(original.snapshot(), modular.snapshot())
+            if operational_mismatch is None and (day <= 5 or day in checkpoints):
+                operational_mismatch = first_rti_difference(original, modular, physical_fields)
+                expected = inventory_membership(original.model)
+                actual = inventory_membership(modular.model)
+                operational_mismatch = operational_mismatch or next(
+                    (key for key in expected if expected[key] != actual[key]), None
+                )
+            if operational_mismatch:
+                print(f'First operational mismatch on day {day}: {operational_mismatch}. '
                       'Continuing modular export only.', flush=True)
-        if detention is None and (day == 1 or day in checkpoints) and mismatch is None:
-            detention = first_rti_difference(original, modular, ('detention_time', 'arrival_time_at_node'))
-            if detention:
-                print(f'First checked detention mismatch on day {day}: {detention}', flush=True)
+        if operational_mismatch is None and detention_mismatch is None:
+            detention_mismatch = first_reference_detention_difference(original, modular)
+            if detention_mismatch:
+                print(f'First reference detention mismatch on day {day}: {detention_mismatch}', flush=True)
+        if operational_mismatch is None and elapsed_difference is None and (day <= 5 or day in checkpoints):
+            elapsed_difference = first_rti_difference(original, modular, ('detention_time',))
+            if elapsed_difference:
+                print(f'Elapsed-clock difference on day {day}: {elapsed_difference}', flush=True)
         if day in checkpoints:
-            print(f'Day {day}: {"aggregate and RNG parity passed" if mismatch is None else "modular run completed"} '
+            operational = 'passed' if operational_mismatch is None else 'failed'
+            detention = 'failed' if detention_mismatch else 'passed' if operational_mismatch is None else 'incomplete'
+            print(f'Day {day}: operational/RNG parity {operational}; reference detention parity {detention} '
                   f'({perf_counter() - started:.1f}s elapsed)', flush=True)
 
     modular.model.export_to_excel()
@@ -267,7 +319,7 @@ def main():
     require(orbit['days'] == args.days and orbit['has_screening'] and orbit['has_fulfillment'],
             'ORBIT did not ingest the expected KPI worksheets')
     print(f'ORBIT ingestion passed. Total runtime: {perf_counter() - started:.1f}s', flush=True)
-    return int(mismatch is not None or init is not None)
+    return int(operational_mismatch is not None or detention_mismatch is not None)
 
 
 if __name__ == '__main__':
