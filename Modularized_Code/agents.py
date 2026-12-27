@@ -5,7 +5,7 @@ import mesa
 from typing import List, Dict, Optional
 
 # Import everything from the merged config
-from Modularized_Code import config
+from Modularized_Code import config, traceability
 from Modularized_Code.config import *
 
 
@@ -39,6 +39,15 @@ class RTI_Agent(mesa.Agent):
     def detention_time(self, val):
         self.arrival_time_at_node = self.model.steps - val
 
+    @property
+    def reference_detention_time(self):
+        """Assignment end-of-day count. Producers receive after their daily count."""
+        arrived = self.arrival_time_at_node
+        includes_arrival = arrived > 0 and self.location in (
+            LocationType.R_POS, LocationType.R_DC, LocationType.POOL,
+        )
+        return self.detention_time + int(includes_arrival)
+
 
 class Pooler_Agent(mesa.Agent):
     def __init__(self, model, pool_id: str):
@@ -69,6 +78,15 @@ class Pooler_Agent(mesa.Agent):
         self.model.order_tracker.register(order)
 
     def extract_uls(self, crate_type: CrateType, needs_washed: Optional[bool], quantity_uls: int) -> List[UnitLoad]:
+        if self.model.traceability:
+            washed = self.washed_stock_pool[crate_type]
+            unwashed = self.unwashed_stock_pool[crate_type]
+            selected = traceability.select_for_dispatch(washed, unwashed, needs_washed, quantity_uls)
+            selected_ids = {ul.id for ul in selected}
+            washed[:] = [ul for ul in washed if ul.id not in selected_ids]
+            unwashed[:] = [ul for ul in unwashed if ul.id not in selected_ids]
+            return selected
+
         if needs_washed is True:
             primary_stock = self.washed_stock_pool[crate_type]
             secondary_stock = []
@@ -136,6 +154,12 @@ class Pooler_Agent(mesa.Agent):
 
     def receive_uls(self, uls: List[UnitLoad]):
         current_step = self.model.steps
+        if self.model.traceability:
+            # A repeated RFID scan must not create another receipt or admission.
+            existing = {ul.id for stock in self.unwashed_stock_pool.values() for ul in stock}
+            existing.update(ul.id for ul in self.processing_buffer)
+            existing.update(ul.id for stock in self.washed_stock_pool.values() for ul in stock)
+            uls = list({ul.id: ul for ul in uls if ul.id not in existing}.values())
         for ul in uls:
             for rti in ul.rtis:
                 self.evaluate_rti_condition(rti, current_step)
@@ -143,8 +167,14 @@ class Pooler_Agent(mesa.Agent):
         self.screen_uls(uls, current_step)
 
     def screen_uls(self, uls: List[UnitLoad], current_step: int):
-        num_uls_to_screen = min(len(uls), config.POOL_SCREENING_CAPACITY)
-        uls_to_screen = random.sample(uls, num_uls_to_screen) if num_uls_to_screen > 0 else []
+        screening = self.model.daily_log['screening']
+        rfid = getattr(self.model, 'traceability', False)
+        if rfid:
+            uls_to_screen = self.select_recovery_loads(uls, current_step)
+        else:
+            num_uls_to_screen = min(len(uls), config.POOL_SCREENING_CAPACITY)
+            uls_to_screen = random.sample(uls, num_uls_to_screen) if num_uls_to_screen > 0 else []
+
         uls_to_bypass = [ul for ul in uls if ul not in uls_to_screen]
 
         for ul in uls_to_screen:
@@ -156,10 +186,31 @@ class Pooler_Agent(mesa.Agent):
         for ul in uls_to_bypass:
             self.unwashed_stock_pool[ul.crate_type].append(ul)
 
-        screening = self.model.daily_log['screening']
+        screened_new = len(uls) - len(uls_to_bypass)
         screening['arrived_uls'] += len(uls)
-        screening['screened_uls'] += len(uls_to_screen)
+        screening['screened_uls'] += screened_new
         screening['bypassed_uls'] += len(uls_to_bypass)
+        if rfid:
+            screening['screened_backlog_uls'] += len(uls_to_screen) - screened_new
+
+    def select_recovery_loads(self, arrivals, current_step):
+        """Use remaining daily capacity across new returns and unwashed stock."""
+        screening = self.model.daily_log['screening']
+        used = screening['screened_uls'] + screening['screened_backlog_uls']
+        remaining = config.POOL_SCREENING_CAPACITY - used
+        if remaining <= 0:
+            return []
+        backlog = [ul for stock in self.unwashed_stock_pool.values() for ul in stock]
+        deficits = traceability.washed_deficits(
+            self.order_book, self.washed_stock_pool, self.processing_buffer,
+            current_step + self.processing_lead_time,
+        )
+        selected = traceability.select_shortage_aware_uls([*backlog, *arrivals], deficits, remaining)
+        incoming = {ul.id for ul in arrivals}
+        for ul in selected:
+            if ul.id not in incoming:
+                self.unwashed_stock_pool[ul.crate_type].remove(ul)
+        return selected
 
     def process_uls(self):
         current_time = self.model.steps
@@ -185,6 +236,7 @@ class Pooler_Agent(mesa.Agent):
 
         rti.dirty = False
         rti.washed = True
+        rti.product = None
         return rti
 
     def evaluate_rti_condition(self, rti: RTI_Agent, current_step: int):
@@ -194,10 +246,13 @@ class Pooler_Agent(mesa.Agent):
         if not rti.dirty:
             if rti.product is not None and rti.product.makes_dirty:
                 rti.dirty = True
-        rti.product = None
+        if not self.model.traceability:
+            rti.product = None
 
     def step(self):
         self.process_uls()
+        if self.model.traceability:
+            self.screen_uls([], self.model.steps)
         self.fulfill_orders()
 
 
@@ -254,6 +309,7 @@ class Producer_Agent(mesa.Agent):
                 self.on_order_from_pool[rti.crate_type] = max(0, self.on_order_from_pool[rti.crate_type] - 1)
                 rti.location = LocationType.PRO
                 rti.washed = False
+                rti.product = None
                 self.forward_stock_pro[rti.crate_type].append(rti)
 
     def receive_orders(self, order: OrderLine):
@@ -268,6 +324,12 @@ class Producer_Agent(mesa.Agent):
             return []
 
         qty_to_sample = min(quantity, available_qty)
+        if self.model.traceability:
+            rtis_to_send = sorted(available, key=lambda rti: rti.detention_time, reverse=True)[:qty_to_sample]
+            shipped = set(rtis_to_send)
+            available[:] = [rti for rti in available if rti not in shipped]
+            return rtis_to_send
+
         rtis_to_send = random.sample(available, qty_to_sample)
 
         for rti in rtis_to_send:
@@ -433,7 +495,10 @@ class RDC_Agent(mesa.Agent):
         if num_trucks == 0:
             return
 
-        random.shuffle(all_available_uls)
+        if self.model.traceability:
+            all_available_uls.sort(key=traceability.average_detention, reverse=True)
+        else:
+            random.shuffle(all_available_uls)
         uls_to_ship = all_available_uls[:num_trucks * TRUCK_CAPACITY]
 
         for ul in uls_to_ship:
@@ -484,7 +549,10 @@ class RPOS_Agent(mesa.Agent):
 
         for ct in CrateType:
             available_rtis = self.reverse_stock_rpos[ct]
-            random.shuffle(available_rtis)
+            if self.model.traceability:
+                available_rtis.sort(key=lambda rti: rti.detention_time, reverse=True)
+            else:
+                random.shuffle(available_rtis)
             num_full_uls = len(available_rtis) // UL_SIZE
 
             for _ in range(num_full_uls):

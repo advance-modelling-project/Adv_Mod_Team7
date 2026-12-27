@@ -59,6 +59,8 @@ Run the baseline simulation from the repository root.
 python -m Modularized_Code.main
 ```
 
+For a reproducible baseline and RFID pilot, see the [Task 1 traceability rules and results](analysis/reports/task1_traceability.md). The scenario options are `baseline` and `traceability`.
+
 ## Outputs
 Upon completion, the simulation will automatically create a new timestamped directory (e.g., run_YYYY.MM.DD_HH.MM/). Inside this folder, you will find an Excel file (.xlsx) containing multiple sheets:
 

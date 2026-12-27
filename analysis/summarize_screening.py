@@ -10,7 +10,7 @@ import pandas as pd
 def main():
     files = list(Path.cwd().glob('run_*/sim_log_*.xlsx'))
     if not files:
-        raise SystemExit('No simulation workbook found. Run python main.py first.')
+        raise SystemExit('No simulation workbook found. Run python -m Modularized_Code.main first.')
     latest = max(files, key=lambda p: p.stat().st_mtime)
     df = pd.read_excel(latest, sheet_name='Screening')
     expected = {'Step', 'arrived_uls', 'screened_uls', 'bypassed_uls',
@@ -23,10 +23,13 @@ def main():
     if df.empty:
         raise SystemExit('No simulated operating days found.')
 
+    backlog = df.get('screened_backlog_uls', pd.Series(0, index=df.index))
+    admitted = df.screened_uls + backlog
     checks = {
         'arrivals = screened + bypassed': bool((df.arrived_uls == df.screened_uls + df.bypassed_uls).all()),
-        'screened <= daily capacity': bool((df.screened_uls <= df.capacity_uls).all()),
-        'counts are nonnegative': bool((df[['arrived_uls', 'screened_uls', 'bypassed_uls', 'processed_uls']] >= 0).all().all()),
+        'screened <= daily capacity': bool((admitted <= df.capacity_uls).all()),
+        'counts are nonnegative': bool((df[['arrived_uls', 'screened_uls', 'bypassed_uls', 'processed_uls']] >= 0).all().all()
+                                      and (backlog >= 0).all()),
     }
     print(f'Workbook: {latest}')
     print(f'Operating days: {len(df)}')
@@ -34,7 +37,7 @@ def main():
         print(f'  {name}: {"PASS" if passed else "FAIL"}')
 
     arrived = int(df.arrived_uls.sum())
-    screened = int(df.screened_uls.sum())
+    screened = int(admitted.sum())
     bypassed = int(df.bypassed_uls.sum())
     completed = int(df.processed_uls.sum())
     all_capacity = int(df.capacity_uls.sum())
@@ -42,12 +45,13 @@ def main():
     bypass = 100 * bypassed / arrived if arrived > 0 else float('nan')
 
     print(f'Total arriving ULs: {arrived:,}')
+    print(f'Backlog admissions: {int(admitted.sum() - df.screened_uls.sum()):,} ULs')
     print(f'Admitted to screening: {screened:,} ULs')
     print(f'Bypassed screening: {bypassed:,} ULs')
     print(f'Completed recovery: {completed:,} ULs')
     print(f'Overall screening capacity utilization: {util:.1f}%')
     print(f'Overall bypass rate: {bypass:.1f}%')
-    print(f'Days at full screening capacity: {int((df.screened_uls == df.capacity_uls).sum())} / {len(df)}')
+    print(f'Days at full screening capacity: {int((admitted == df.capacity_uls).sum())} / {len(df)}')
 
     if not all(checks.values()):
         raise SystemExit('KPI consistency checks FAILED; investigate before interpreting results.')

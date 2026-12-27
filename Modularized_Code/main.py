@@ -1,4 +1,6 @@
+import argparse
 import os
+import random
 from datetime import datetime
 
 # Import constants and the model
@@ -8,11 +10,19 @@ from Modularized_Code.model import CLSC_Model
 if __name__ == "__main__":
     print("\nSimulation starting...\n")
 
+    parser = argparse.ArgumentParser(description="Run the Team 7 closed-loop supply chain.")
+    parser.add_argument("--scenario", choices=("baseline", "traceability"), default="baseline")
+    parser.add_argument("--seed", type=int, help="Python random seed for simulation decisions")
+    args = parser.parse_args()
+    if args.seed is not None:
+        random.seed(args.seed)
+    print(f"Scenario: {args.scenario}, seed: {args.seed}")
+
     current_timestamp = datetime.now().strftime("%Y.%m.%d_%H.%M")
-    run_folder = f"run_{current_timestamp}"
+    run_folder = f"run_{args.scenario}_{current_timestamp}"
     os.makedirs(run_folder, exist_ok=True)
 
-    model = CLSC_Model(results_dir=run_folder, run_timestamp=current_timestamp)
+    model = CLSC_Model(results_dir=run_folder, run_timestamp=current_timestamp, scenario=args.scenario)
 
     for i in range(SIMULATION_STEPS):
         model.step()

@@ -12,11 +12,14 @@ from Modularized_Code.agents import Pooler_Agent, Producer_Agent, RDC_Agent, RPO
 
 
 class CLSC_Model(mesa.Model):
-    def __init__(self, results_dir=None, run_timestamp=None):
+    def __init__(self, results_dir=None, run_timestamp=None, *, scenario='baseline'):
+        if scenario not in ('baseline', 'traceability'):
+            raise ValueError(f'Unknown scenario: {scenario}')
         super().__init__()
+        self.traceability = scenario == 'traceability'
 
         self.timestamp = run_timestamp if run_timestamp else datetime.now().strftime("%Y.%m.%d_%H.%M")
-        self.results_dir = results_dir if results_dir else f"run_{self.timestamp}"
+        self.results_dir = results_dir if results_dir else f"run_{scenario}_{self.timestamp}"
         self.log_filename = os.path.join(self.results_dir, f"sim_log_{self.timestamp}.txt")
 
         self.all_orders = []
@@ -106,7 +109,8 @@ class CLSC_Model(mesa.Model):
             reporters[f'Screening|{metric}'] = lambda m, key=metric: m.daily_log['screening'][key]
         reporters['Screening|capacity_uls'] = lambda m: config.POOL_SCREENING_CAPACITY
         reporters['Screening|utilization_pct'] = lambda m: (
-            100 * m.daily_log['screening']['screened_uls'] / config.POOL_SCREENING_CAPACITY
+            100 * (m.daily_log['screening']['screened_uls'] + m.daily_log['screening']['screened_backlog_uls'])
+            / config.POOL_SCREENING_CAPACITY
             if config.POOL_SCREENING_CAPACITY else 0.0
         )
         reporters['Screening|bypass_rate_pct'] = lambda m: (
@@ -123,6 +127,7 @@ class CLSC_Model(mesa.Model):
             'screening': {
                 'arrived_uls': 0,
                 'screened_uls': 0,
+                'screened_backlog_uls': 0,
                 'bypassed_uls': 0,
                 'processed_uls': 0,
             },

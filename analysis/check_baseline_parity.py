@@ -170,7 +170,10 @@ def verify_workbook(run, workbook):
                                  ('OrderAudit', 'Order ID')])
     days = pd.RangeIndex(run.model.steps + 1, name='Step')
     require(screening.index.equals(days) and daily.index.equals(days), 'Missing daily rows')
-    require(stock.groupby('Step').Quantity.sum().nunique() == 1, 'Stock mass changed')
+    mass = stock.groupby('Step').Quantity.sum()
+    require(mass.index.equals(days) and mass.eq(mass.iloc[0]).all(), 'Stock mass changed')
+    require(stock.groupby(['Step', 'Crate Type']).Quantity.sum().unstack().nunique().eq(1).all(),
+            'Stock mass by crate type changed')
     arrived, screened, bypassed, processed, capacity = (
         screening[name + '_uls'] for name in ('arrived', 'screened', 'bypassed', 'processed', 'capacity')
     )
@@ -178,13 +181,15 @@ def verify_workbook(run, workbook):
     buffer = stock.loc[stock.Warehouse.eq('POOL_BUFFER')].groupby('Step').Quantity.sum()
     require(arrived.mul(config.UL_SIZE).eq(returned).all(), 'Screening arrivals disagree with return flow')
     require(arrived.eq(screened + bypassed).all(), 'Screening arrivals do not balance')
-    require(capacity.eq(config.POOL_SCREENING_CAPACITY).all() and screened.le(capacity).all(),
+    backlog = screening.get('screened_backlog_uls', 0)
+    admitted = screened + backlog
+    require(capacity.eq(config.POOL_SCREENING_CAPACITY).all() and admitted.le(capacity).all(),
             'Screening capacity violation')
-    require(processed.eq(screened.shift(config.POOL_PROCESSING_TIME, fill_value=0)).all(),
+    require(processed.eq(admitted.shift(config.POOL_PROCESSING_TIME, fill_value=0)).all(),
             'Processing lead time does not reconcile')
-    require((screened - processed).cumsum().mul(config.UL_SIZE).eq(buffer).all(),
+    require((admitted - processed).cumsum().mul(config.UL_SIZE).eq(buffer).all(),
             'Screening buffer does not reconcile')
-    pd.testing.assert_series_equal(screening.utilization_pct, 100 * screened / capacity,
+    pd.testing.assert_series_equal(screening.utilization_pct, 100 * admitted / capacity,
                                    check_names=False, check_dtype=False)
     pd.testing.assert_series_equal(screening.bypass_rate_pct, 100 * bypassed / arrived.where(arrived.ne(0)),
                                    check_names=False, check_dtype=False)
