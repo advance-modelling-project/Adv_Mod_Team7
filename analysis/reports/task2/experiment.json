@@ -1,0 +1,108 @@
+{
+  "revision": "f2153383cd026b2d7109141f54bf17a561d1487b",
+  "hash_seed": "0",
+  "python": "3.12.10",
+  "mesa": "3.5.4",
+  "pandas": "3.1.2",
+  "parameters": {
+    "SIMULATION_STEPS": 365,
+    "CRATE_TYPE_NAMES": [
+      "TYPE_1",
+      "TYPE_2",
+      "TYPE_3",
+      "TYPE_4"
+    ],
+    "UL_SIZE": 200,
+    "TRUCK_CAPACITY": 33,
+    "PRO_REORDER_POINT": 5000,
+    "PRO_REORDER_QTY": 33,
+    "PRO_ORDER_LT": 1,
+    "WASHING_REQUIREMENT_RATE": 0.5,
+    "RDC_DAILY_DEMAND_MEAN": 7000,
+    "RDC_DAILY_DEMAND_STD": 1000,
+    "RPOS_DISPLAY_TIME": {
+      "big": 1,
+      "medium": 1,
+      "small": 2
+    },
+    "RTI_BREAKAGE_RATE": 0.05,
+    "POOL_SCREENING_CAPACITY": 20,
+    "POOL_PROCESSING_TIME": 1,
+    "POOLER": "POOL_1",
+    "PRODUCERS": [
+      {
+        "id": "PRO_1",
+        "product": "Orange",
+        "makes_dirty": false,
+        "compatible_crates": [
+          "TYPE_1",
+          "TYPE_3"
+        ]
+      },
+      {
+        "id": "PRO_2",
+        "product": "Lemon",
+        "makes_dirty": false,
+        "compatible_crates": [
+          "TYPE_2",
+          "TYPE_4"
+        ]
+      },
+      {
+        "id": "PRO_3",
+        "product": "Apple",
+        "makes_dirty": false,
+        "compatible_crates": [
+          "TYPE_3",
+          "TYPE_4"
+        ]
+      },
+      {
+        "id": "PRO_4",
+        "product": "Banana",
+        "makes_dirty": true,
+        "compatible_crates": [
+          "TYPE_2",
+          "TYPE_3"
+        ]
+      },
+      {
+        "id": "PRO_5",
+        "product": "Peach",
+        "makes_dirty": true,
+        "compatible_crates": [
+          "TYPE_1",
+          "TYPE_3"
+        ]
+      },
+      {
+        "id": "PRO_6",
+        "product": "Plum",
+        "makes_dirty": true,
+        "compatible_crates": [
+          "TYPE_2"
+        ]
+      },
+      {
+        "id": "PRO_7",
+        "product": "Strawberry",
+        "makes_dirty": true,
+        "compatible_crates": [
+          "TYPE_1",
+          "TYPE_4"
+        ]
+      }
+    ],
+    "RDC": "RDC_1",
+    "N_RPOS_BIG": 5,
+    "N_RPOS_MEDIUM": 5,
+    "N_RPOS_SMALL": 10,
+    "N_RPOS": 20,
+    "INIT_POOL_WASHED_UL": 100,
+    "INIT_POOL_UNWASHED_UL": 100,
+    "INIT_PRO_UL": 50,
+    "INIT_RDC_UL": 15,
+    "INIT_RPOS_RTI": 260
+  },
+  "master_seed": 42
+}
