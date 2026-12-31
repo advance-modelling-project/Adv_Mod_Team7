@@ -36,7 +36,7 @@ async function loadData(silent=false){
     $('side-build').textContent=`Updated ${when}\nCommit ${(data.sha||'local').slice(0,7)}`;
     $('footer-sha').textContent='Commit '+(data.sha||'local').slice(0,7);
     $('run-status').innerHTML='<span class="live-dot"></span> '+(data.runs.length?`${data.runs.length} published run${data.runs.length===1?'':'s'}`:'No published runs');
-    $('overview-source').textContent=data.runs.length ? `${data.runs.length} scenario${data.runs.length===1?'':'s'} · Seed ${data.seed} · ${data.reports.length} reports` : 'No simulation workbooks published yet';
+    $('overview-source').textContent=data.runs.length ? `${data.runs.length} scenario${data.runs.length===1?'':'s'}${data.seed == null ? '' : ' · Seed ' + data.seed} · ${data.reports.length} reports` : 'No simulation workbooks published yet';
     $('report-count').textContent=String(data.reports.length); $('report-list-count').textContent=String(data.reports.length);
     showNotice(data.runs.length?'':'No run snapshots have been published yet. A successful Actions build will populate the animated replay.');
     if(changed){renderOverview();renderScenarioOptions();renderComparison();renderReportList();paintReplay();}
@@ -99,11 +99,19 @@ function drawLineChart(canvas,sets,unit='RTIs'){
   sets.forEach((s,idx)=>{
     if(!s.values.length)return;
     ctx.beginPath();ctx.lineWidth=idx===0?2.8:2.3;ctx.lineJoin='round';ctx.strokeStyle=s.color;
-    s.values.forEach((v,i)=>{const x=L+(i/days)*pw,y=T+ph-(v-min)/span*ph; if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});
+    let connected=false;
+    s.values.forEach((v,i)=>{
+      if(!Number.isFinite(v)){connected=false;return}
+      const x=L+(i/days)*pw,y=T+ph-(v-min)/span*ph;
+      if(connected)ctx.lineTo(x,y);else ctx.moveTo(x,y);
+      connected=true;
+    });
     ctx.stroke();
     if(idx===0){const day=clamp(S.day,0,s.values.length-1),x=L+day/days*pw;
       ctx.strokeStyle='#b8cff655';ctx.setLineDash([4,5]);ctx.beginPath();ctx.moveTo(x,T);ctx.lineTo(x,T+ph);ctx.stroke();ctx.setLineDash([]);
-      ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(x,T+ph-(s.values[day]-min)/span*ph,4,0,Math.PI*2);ctx.fill();
+      if(Number.isFinite(s.values[day])){
+        ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(x,T+ph-(s.values[day]-min)/span*ph,4,0,Math.PI*2);ctx.fill();
+      }
     }
   });
   ctx.fillStyle='#6c819f';ctx.textAlign='left';ctx.fillText(`DAY / ${unit}`,L,12);
@@ -147,7 +155,8 @@ function paintReplay(){
  $('scrub-status').textContent=S.playing?'Replay in progress':(S.day===r.days?'End of simulation':'Drag to inspect a day');
  for(const pos of positions){const el=$('network-nodes').querySelector(`[data-value="${pos.key}"]`);if(el)el.textContent=fmt(val(r.series.nodes[pos.key],S.day))}
  const sc=r.series.screening,fu=r.series.fulfillment;
- const metrics=[['Daily return volume',fmt(val(r.series.flows.rdc_pool,S.day))+' RTIs'],['New loads screened',fmt(val(sc.screened_uls,S.day))+' ULs'],['Recovered backlog',fmt(val(sc.screened_backlog_uls,S.day))+' ULs'],['Overdue pooler orders',r.has_fulfillment?fmt(val(fu.pooler_outstanding_due_rtis,S.day))+' RTIs':'—']];
+ const quantity=(value,unit)=>value==null?'—':fmt(value)+' '+unit;
+ const metrics=[['Daily return volume',quantity(val(r.series.flows.rdc_pool,S.day),'RTIs')],['New loads screened',quantity(sc.screened_uls[S.day],'ULs')],['Recovered backlog',quantity(sc.screened_backlog_uls[S.day],'ULs')],['Overdue pooler orders',quantity(fu.pooler_outstanding_due_rtis[S.day],'RTIs')]];
  $('replay-stats').innerHTML=metrics.map(([t,v])=>`<div class="replay-stat"><small>${t}</small><strong>${v}</strong></div>`).join('');
  const flowLabels={pool_pro:'POOL → PRO',pro_rdc:'PRO → RDC',rdc_rpos:'RDC → RPOS',rpos_rdc:'RPOS → RDC',rdc_pool:'RDC → POOL'};
  const maxFlow=Math.max(1,...Object.values(r.series.flows).map(a=>val(a,S.day)));

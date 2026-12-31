@@ -3,20 +3,27 @@ import pandas as pd
 import mesa
 from datetime import datetime
 
+from fulfillment_metrics import OrderTracker
+
 # Import configurations and agents
+from Modularized_Code import config
 from Modularized_Code.config import *
 from Modularized_Code.agents import Pooler_Agent, Producer_Agent, RDC_Agent, RPOS_Agent, RTI_Agent
 
 
 class CLSC_Model(mesa.Model):
-    def __init__(self, results_dir=None, run_timestamp=None):
+    def __init__(self, results_dir=None, run_timestamp=None, *, scenario='baseline'):
+        if scenario not in ('baseline', 'traceability'):
+            raise ValueError(f'Unknown scenario: {scenario}')
         super().__init__()
+        self.traceability = scenario == 'traceability'
 
         self.timestamp = run_timestamp if run_timestamp else datetime.now().strftime("%Y.%m.%d_%H.%M")
-        self.results_dir = results_dir if results_dir else f"run_{self.timestamp}"
+        self.results_dir = results_dir if results_dir else f"run_{scenario}_{self.timestamp}"
         self.log_filename = os.path.join(self.results_dir, f"sim_log_{self.timestamp}.txt")
 
         self.all_orders = []
+        self.order_tracker = OrderTracker(UL_SIZE)
 
         # POOLER
         self.pools = [Pooler_Agent(self, POOLER)]
@@ -98,11 +105,32 @@ class CLSC_Model(mesa.Model):
                     o.quantity for o in m.producers_by_id[pid].order_book if
                     o.crate_type == c and m.steps >= (o.creation_step + o.lead_time))
 
+        for metric in self.daily_log['screening']:
+            reporters[f'Screening|{metric}'] = lambda m, key=metric: m.daily_log['screening'][key]
+        reporters['Screening|capacity_uls'] = lambda m: config.POOL_SCREENING_CAPACITY
+        reporters['Screening|utilization_pct'] = lambda m: (
+            100 * (m.daily_log['screening']['screened_uls'] + m.daily_log['screening']['screened_backlog_uls'])
+            / config.POOL_SCREENING_CAPACITY
+            if config.POOL_SCREENING_CAPACITY else 0.0
+        )
+        reporters['Screening|bypass_rate_pct'] = lambda m: (
+            100 * m.daily_log['screening']['bypassed_uls'] / m.daily_log['screening']['arrived_uls']
+            if m.daily_log['screening']['arrived_uls'] else None
+        )
+
+        reporters['Fulfillment'] = lambda m: m.order_tracker.snapshot(m.steps)
         self.datacollector = mesa.DataCollector(model_reporters=reporters)
         self.datacollector.collect(self)
 
     def reset_daily_log(self):
         self.daily_log = {
+            'screening': {
+                'arrived_uls': 0,
+                'screened_uls': 0,
+                'screened_backlog_uls': 0,
+                'bypassed_uls': 0,
+                'processed_uls': 0,
+            },
             'movements': {
                 'pro_to_rdc': {p.producer_id: {ct: 0 for ct in CrateType} for p in self.producers},
                 'pool_to_pro': {p.producer_id: {ct: 0 for ct in CrateType} for p in self.producers},
@@ -162,6 +190,21 @@ class CLSC_Model(mesa.Model):
                 df_orders = pd.DataFrame(orders_data)
                 df_orders = df_orders.sort_values(by=['Step', 'Issuer'])
                 df_orders.to_excel(writer, sheet_name='Orders', index=False)
+
+            screening_cols = [c for c in df_wide.columns if c.startswith('Screening|')]
+            df_screening = df_wide[['Step', *screening_cols]].rename(
+                columns=lambda c: c.removeprefix('Screening|')
+            )
+            df_screening.to_excel(writer, sheet_name='Screening', index=False)
+
+            if 'Fulfillment' in df_wide:
+                df_fulfillment = pd.DataFrame(df_wide['Fulfillment'].tolist())
+                df_fulfillment.insert(0, 'Step', df_wide['Step'])
+                df_fulfillment.to_excel(writer, sheet_name='Fulfillment', index=False)
+
+                audit_rows = self.order_tracker.audit_rows(self.steps)
+                if audit_rows:
+                    pd.DataFrame(audit_rows).to_excel(writer, sheet_name='OrderAudit', index=False)
 
         print(f"\nSimulation log exported successfully: {filename}")
 

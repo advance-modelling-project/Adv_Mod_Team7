@@ -82,8 +82,9 @@ def kpi_table(data: dict[str, pd.DataFrame], sheets: set[str]) -> pd.DataFrame:
         screening = data["Screening"].query("Step > 0")
         arrived = screening["arrived_uls"].sum()
         capacity = screening["capacity_uls"].sum()
+        admitted = screening["screened_uls"] + screening.get("screened_backlog_uls", 0)
         metrics.extend([
-            ("Screening capacity utilization", "%", 100 * screening["screened_uls"].sum() / capacity if capacity else np.nan,
+            ("Screening capacity utilization", "%", 100 * admitted.sum() / capacity if capacity else np.nan,
              "Screened ULs divided by available screening capacity."),
             ("Screening bypass rate", "%", 100 * screening["bypassed_uls"].sum() / arrived if arrived else np.nan,
              "Bypassed ULs divided by ULs arriving at the pool."),

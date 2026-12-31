@@ -1,5 +1,5 @@
 """Small isolated fixtures for the static dashboard build; no Mesa model needed."""
-import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +33,8 @@ class DashboardBuildTests(unittest.TestCase):
             self.assertEqual(result['metrics']['screen_utilization'],60)
             self.assertEqual(result['metrics']['bypass_rate'],42.86)
             self.assertEqual(result['metrics']['producer_fill'],97.2)
+            self.assertEqual(result['series']['fulfillment']['producer_on_time_fill_rate_pct'], [None, 97.2])
+            self.assertIsNone(result['metrics']['pooler_overdue'])
             self.assertIn('baseline',find_run_files(Path(td)))
 
     def test_missing_optional_sheets(self):
@@ -46,6 +48,40 @@ class DashboardBuildTests(unittest.TestCase):
             result=build_run('baseline',workbook)
             self.assertIsNone(result['metrics']['screen_utilization'])
             self.assertFalse(result['has_fulfillment'])
+            self.assertEqual(result['series']['screening']['screened_uls'], [None, None])
+            self.assertIsNone(result['metrics']['producer_fill'])
+
+            with pd.ExcelWriter(workbook, mode='a', engine='openpyxl') as writer:
+                pd.DataFrame([{
+                    'Step': 1, 'arrived_uls': 5, 'screened_uls': 2, 'bypassed_uls': 3,
+                    'processed_uls': 0, 'capacity_uls': 2, 'utilization_pct': 100,
+                    'bypass_rate_pct': 60,
+                }]).to_excel(writer, sheet_name='Screening', index=False)
+                pd.DataFrame([{
+                    'Step': 1, 'producer_on_time_fill_rate_pct': None,
+                    'producer_outstanding_due_rtis': 0,
+                }]).to_excel(writer, sheet_name='Fulfillment', index=False)
+            result = build_run('baseline', workbook)
+            self.assertTrue(result['has_screening'])
+            self.assertTrue(result['has_fulfillment'])
+            self.assertEqual(result['metrics']['screen_utilization'], 100)
+            self.assertEqual(result['metrics']['bypass_rate'], 60)
+            self.assertEqual(result['series']['screening']['bypass_rate_pct'], [None, 60])
+            self.assertEqual(result['series']['screening']['screened_backlog_uls'], [None, None])
+            self.assertIsNone(result['metrics']['producer_fill'])
+            self.assertEqual(result['metrics']['producer_overdue'], 0)
+
+    def test_selects_latest_run_in_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old_run = root / 'run_2030.01.01_10.00' / 'sim_log_old.xlsx'
+            new_run = root / 'run_2030.01.01_11.00' / 'sim_log_new.xlsx'
+            unrelated = root / 'sim_log_newer.xlsx'
+            for timestamp, workbook in enumerate((old_run, new_run, unrelated), start=1000):
+                workbook.parent.mkdir(exist_ok=True)
+                workbook.touch()
+                os.utime(workbook, (timestamp, timestamp))
+            self.assertEqual(find_run_files(root), {'baseline': new_run})
 
     def test_reports_sanitize_html(self):
         with tempfile.TemporaryDirectory() as td:
